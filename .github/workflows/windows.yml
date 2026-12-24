@@ -1,0 +1,86 @@
+name: Windows build and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag (e.g. v1.2). Leave empty for build only'
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build x86 and run core tests
+        shell: cmd
+        run: call build.cmd x86
+      - name: Test Windows application
+        shell: pwsh
+        run: |
+          $p = Start-Process .\SeedDesk-x86.exe -ArgumentList '--test' -Wait -PassThru
+          if ($p.ExitCode -eq 3) {
+            Write-Output '::warning::RDSEED unavailable. Hardware tests skipped. Core tests passed.'
+            'RDSEED unavailable: hardware tests skipped.' >> $env:GITHUB_STEP_SUMMARY
+          } elseif ($p.ExitCode -ne 0) {
+            throw "Application test failed: $($p.ExitCode)"
+          } else {
+            'Core, RDSEED and application tests passed.' >> $env:GITHUB_STEP_SUMMARY
+          }
+      - id: package
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $tag = $env:VERSION
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $tag = $env:GITHUB_REF_NAME }
+          $name = 'SeedDesk-x86.exe'
+          if ($tag) {
+            if ($tag -cnotmatch '^v[0-9]+[.][0-9]+([.][0-9]+)?$') { throw 'Invalid version' }
+            git merge-base --is-ancestor HEAD origin/main
+            if ($LASTEXITCODE) { throw 'Release commit must belong to main' }
+            $name = "SeedDesk-$($tag.Substring(1)).exe"
+            "tag=$tag" >> $env:GITHUB_OUTPUT
+          }
+          mkdir dist
+          Copy-Item SeedDesk-x86.exe "dist/$name"
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          "$hash  $name" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SeedDesk-Windows
+          path: dist/
+          if-no-files-found: error
+  release:
+    needs: build
+    if: needs.build.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SeedDesk-Windows
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          if [[ "$GITHUB_REF_TYPE" == branch ]]; then
+            test "$GITHUB_REF_NAME" = main
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          fi
+          gh release create "$TAG" --verify-tag --title "SeedDesk ${TAG#v} · Windows" --generate-notes SeedDesk-*.exe SHA256SUMS.txt
