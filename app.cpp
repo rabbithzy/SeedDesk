@@ -326,7 +326,9 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR args,int show){
   click(menuBtn);click(decimalBtn);if(collapsed||field(places)!=L"100")return 8;
   SetWindowText(places,L"0");click(go);if(!resultsText.empty())return 9;
   click(prefs);if(!settings||bench)return 16;
-  click(opts[0]);click(opts[1]);click(opts[2]);if(enterKey||durationSec!=5||workers!=2)return 17;
+  const int expectedWorkers = workers==2 ? 4 : workers==4 ? 8 : 2;
+  click(opts[0]);click(opts[1]);click(opts[2]);
+  if(enterKey||durationSec!=5||workers!=expectedWorkers)return 17;
   click(opts[1]);click(opts[1]);if(durationSec!=1)return 18;
   click(perf);if(!bench)return 11;
   click(menuBtn);click(runBtn);if(!running)return 12;
