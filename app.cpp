@@ -6,6 +6,13 @@
 #include <algorithm>
 #include <string>
 #include "decimal.hpp"
+#include "export.hpp"
+#include <commctrl.h>
+#pragma comment(lib,"comctl32.lib")
+HWND grid;
+sheet::Values samples;
+unsigned columns=1;
+
 HWND places;
 using namespace std;
 HWND win,lo,hi,num,status,preview,copyBtn,saveBtn,go;
@@ -30,9 +37,37 @@ rng::U number(HWND c){
  return stoull(s);
 }
 void reset(){
- ShowWindow(preview,SW_HIDE);InvalidateRect(win,nullptr,FALSE);resultsText.clear();SetWindowText(preview,L"");EnableWindow(copyBtn,FALSE);EnableWindow(saveBtn,FALSE);
+ samples.clear();ShowWindow(grid,SW_HIDE);ShowWindow(preview,SW_HIDE);InvalidateRect(win,nullptr,FALSE);resultsText.clear();SetWindowText(preview,L"");EnableWindow(copyBtn,FALSE);EnableWindow(saveBtn,FALSE);
 }
 std::wstring field(HWND c){wchar_t b[161];GetWindowText(c,b,161);return b;}
+void arrange(){
+ resultsText.clear();
+ wstring shown;
+ size_t longest=0;
+ for(size_t i=0;i<samples.size();i++){
+  resultsText+=samples[i];
+  resultsText+=(i%columns==columns-1||i+1==samples.size())?L"\r\n":L"\t";
+  if(i<100){shown=resultsText;longest=max(longest,samples[i].size());}
+ }
+ if(columns==1)SetWindowText(preview,shown.c_str());
+ else{
+  SendMessage(grid,WM_SETREDRAW,FALSE,0);
+  ListView_DeleteAllItems(grid);
+  while(ListView_DeleteColumn(grid,0)){}
+  for(unsigned c=0;c<columns;c++){
+   LVCOLUMN col={};col.mask=LVCF_WIDTH|LVCF_TEXT|LVCF_SUBITEM;
+   col.iSubItem=c;col.cx=px(max(92,int(longest)*11+26));
+   auto name=to_wstring(c+1);col.pszText=name.data();
+   ListView_InsertColumn(grid,c,&col);
+  }
+  for(unsigned i=0;i<samples.size()&&i<100;i++){
+   LVITEM item={};item.mask=LVIF_TEXT;item.iItem=i/columns;item.pszText=samples[i].data();
+   if(i%columns==0)ListView_InsertItem(grid,&item);
+   else ListView_SetItemText(grid,i/columns,i%columns,item.pszText);
+  }
+  SendMessage(grid,WM_SETREDRAW,TRUE,0);ShowWindow(grid,SW_HIDE);
+ }
+}
 void draw(){
  reset();
  try{
@@ -40,14 +75,10 @@ void draw(){
  if(!n||n>100000||p>100||(decimalMode&&!p))throw invalid_argument("limits");
  if(!decimalMode&&(field(lo).find(L".")!=wstring::npos||field(hi).find(L".")!=wstring::npos))throw invalid_argument("integer");
  rng::Decimal range(field(lo),field(hi),(unsigned)p);
- wstring shown;
- for(unsigned i=0;i<n;++i){
-  resultsText+=range.sample(rng::readSeed)+L"\r\n";
-  if(i<100)shown=resultsText;
- }
- SetWindowText(preview,shown.c_str());ShowWindow(preview,SW_SHOWNA);
+ for(unsigned i=0;i<n;++i)samples.push_back(range.sample(rng::readSeed));
+ arrange();ShowWindow(columns==1?preview:grid,SW_SHOWNA);
  EnableWindow(copyBtn,TRUE);EnableWindow(saveBtn,TRUE);
- SetWindowText(status,(L"已生成 "+to_wstring(n)+L" 个数"+(shown.size()<resultsText.size()?L"   ·   仅预览前部分，复制和导出包含全部":L"")).c_str());
+ SetWindowText(status,(L"已生成 "+to_wstring(n)+L" 个数"+(n>100?L"   ·   仅预览前 100 个，复制和导出包含全部":L"")).c_str());
  }catch(const logic_error&){reset();SetWindowText(status,decimalMode?L"请检查上下限、数量和小数位数，范围精度不能超过所选位数。":L"请填写不超过 32 位的整数，最小值不能大于最大值，数量为 1 至 100000。");}
  catch(...){reset();SetWindowText(status,L"取数失败，已丢弃本批数据。请稍后重试。");}
 }
@@ -62,14 +93,25 @@ bool copyAll(){
  CloseClipboard();return ok;
 }
 void save(){
- wchar_t file[MAX_PATH]=L"numbers.txt";OPENFILENAMEW dlg={};
- dlg.lStructSize=sizeof dlg;dlg.hwndOwner=win;dlg.lpstrFile=file;dlg.nMaxFile=MAX_PATH;
- dlg.lpstrFilter=L"文本文件 (*.txt)\0*.txt\0";dlg.lpstrDefExt=L"txt";
- dlg.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
- if(GetSaveFileName(&dlg)){
- ofstream out(file,ios::binary);out<<string(resultsText.begin(),resultsText.end());out.close();
- SetWindowText(status,out?L"已保存全部结果。":L"保存失败，请检查文件和目录权限。");
+ wchar_t path[MAX_PATH]=L"SeedDesk";OPENFILENAMEW dlg={};
+ dlg.lStructSize=sizeof dlg;dlg.hwndOwner=win;dlg.lpstrFile=path;dlg.nMaxFile=MAX_PATH;
+ dlg.lpstrFilter=L"Excel 工作簿 (*.xlsx)\0*.xlsx\0CSV 文件 (*.csv)\0*.csv\0文本文件 (*.txt)\0*.txt\0";
+ dlg.lpstrDefExt=L"";dlg.nFilterIndex=1;
+ dlg.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_EXPLORER;
+ if(!GetSaveFileName(&dlg))return;
+ wstring file=path;
+ if(!dlg.nFileExtension){
+  file+=dlg.nFilterIndex==1?L".xlsx":dlg.nFilterIndex==2?L".csv":L".txt";
+  if(GetFileAttributes(file.c_str())!=INVALID_FILE_ATTRIBUTES&&MessageBox(win,file.c_str(),L"覆盖已有文件？",MB_YESNO|MB_DEFBUTTON2)!=IDYES)return;
  }
+ auto ext=wcsrchr(file.c_str(),L'.');
+ bool x=ext&&!_wcsicmp(ext,L".xlsx"),c=ext&&!_wcsicmp(ext,L".csv");
+ if(!x&&!c&&(!ext||_wcsicmp(ext,L".txt"))){SetWindowText(status,L"请使用 .xlsx、.csv 或 .txt 扩展名。");return;}
+ try{
+  ofstream out;out.exceptions(ios::failbit|ios::badbit);out.open(file.c_str(),ios::binary);
+  sheet::write(out,samples,columns,x,c);out.close();
+  SetWindowText(status,c?L"CSV 已导出。用 Excel 打开长数字时，请按文本列导入。":L"已导出全部结果。");
+ }catch(...){SetWindowText(status,L"保存失败，请检查文件是否被占用及目录权限。");}
 }
 constexpr COLORREF ink=RGB(14,64,75),paper=RGB(241,246,248);
 HFONT captionFont,mono;
@@ -94,13 +136,14 @@ void moveCtl(HWND c,int x,int y,int width,int height){
 }
 #include "bench.hpp"
 bool settings=false,enterKey=true;
-HWND prefs,opts[3];
+HWND prefs,opts[4];
 void layout(){
  moveCtl(prefs,8,H-59,side()-16,44);
- for(int i=0;i<3;i++){
-  moveCtl(opts[i],W-174,91+92*i,124,38);
+ for(int i=0;i<4;i++){
+  moveCtl(opts[i],W-174,85+84*i,124,38);
   ShowWindow(opts[i],settings?SW_SHOWNA:SW_HIDE);
  }
+ SetWindowText(opts[3],columns==1?L"每行一个":(L"表格 · "+to_wstring(columns)+L" 列").c_str());
  SetWindowText(opts[0],enterKey?L"已开启":L"已关闭");
  SetWindowText(opts[1],(to_wstring(durationSec)+L" 秒").c_str());
  SetWindowText(opts[2],(to_wstring(workers)+L" 线程").c_str());
@@ -109,7 +152,8 @@ void layout(){
  moveCtl(runBtn,W-180,196,136,38);
  ShowWindow(runBtn,bench?SW_SHOWNA:SW_HIDE);
  for(HWND c:{lo,hi,num,go,copyBtn,saveBtn,status})ShowWindow(c,bench||settings?SW_HIDE:SW_SHOWNA);
- ShowWindow(preview,!bench&&!settings&&!resultsText.empty()?SW_SHOWNA:SW_HIDE);
+ ShowWindow(grid,columns>1&&!bench&&!settings&&!resultsText.empty()?SW_SHOWNA:SW_HIDE);
+ ShowWindow(preview,columns==1&&!bench&&!settings&&!resultsText.empty()?SW_SHOWNA:SW_HIDE);
  int l=leftEdge(),r=W-26,w=r-l;
  moveCtl(menuBtn,8,14,48,42);
  moveCtl(integerBtn,8,74,side()-16,44);moveCtl(decimalBtn,8,124,side()-16,44);
@@ -117,6 +161,7 @@ void layout(){
  ShowWindow(places,!bench&&!settings&&decimalMode?SW_SHOWNA:SW_HIDE);
  moveCtl(go,r-164,172,146,38);
  moveCtl(copyBtn,r-230,252,100,34);moveCtl(saveBtn,r-120,252,102,34);
+ moveCtl(grid,l+19,307,w-38,H-384);
  moveCtl(preview,l+19,307,w-38,H-384);
  moveCtl(status,l,H-46,w,26);
  RedrawWindow(win,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_ERASE);
@@ -129,14 +174,14 @@ void paint(HDC d){
  if(!collapsed)label(d,L"SeedDesk",61,14,120,42,big);
  if(settings){
   label(d,L"设置",l,13,240,46,title);
-  const wchar_t* names[]={L"回车生成",L"性能测试时长",L"多线程测试"};
-  const wchar_t* hints[]={L"在数字输入框中按 Enter 生成结果",L"每组运行 1、3、5 或 10 秒",L"选择 2、4 或 8 个线程，普通生成仍为单线程"};
-  for(int i=0;i<3;i++){
-   int y=72+92*i;box(d,l,y,w,78,white,edge,16);
+  const wchar_t* names[]={L"回车生成",L"性能测试时长",L"多线程测试",L"结果显示方式"};
+  const wchar_t* hints[]={L"在数字输入框中按 Enter 生成结果",L"每组运行 1、3、5 或 10 秒",L"选择 2、4 或 8 个线程，普通生成仍为单线程",L"每行一个或表格排列，复制与导出同步调整"};
+  for(int i=0;i<4;i++){
+   int y=66+84*i;box(d,l,y,w,78,white,edge,16);
    label(d,names[i],l+18,y+10,w-180,26,big);
    label(d,hints[i],l+18,y+39,w-180,26,captionFont);
   }
-  label(d,L"点击右侧按钮切换选项。设置仅在本次运行中生效。",l,356,w,32,captionFont);
+  label(d,L"点击右侧按钮切换选项。设置仅在本次运行中生效。",l,408,w,32,captionFont);
   return;
  }
  if(bench){dashboard(d,l,w);return;}
@@ -206,6 +251,12 @@ LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM a,LPARAM b){
  case 14:
  if(running){stopRun();stages[phase]={};note=L"离开页面后测试已停止。";}
  settings=true;bench=false;layout();break;
+ case 9:
+ if(settings){
+  columns=columns==1?2:columns==2?3:columns==3?4:columns==4?5:columns==5?8:columns==8?10:1;
+  if(!samples.empty())arrange();
+  layout();
+ }break;
  case 6:enterKey=!enterKey;layout();break;
  case 7:case 8:
  if(!settings)break;
@@ -250,10 +301,13 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR args,int show){
   SendMessage(boxes[i],EM_SETLIMITTEXT,160,0);
  }
  lo=boxes[0];hi=boxes[1];num=boxes[2];places=boxes[3];
- go=button(1,L"生成随机数");copyBtn=button(4,L"复制全部");saveBtn=button(3,L"保存 TXT");
+ go=button(1,L"生成随机数");copyBtn=button(4,L"复制全部");saveBtn=button(3,L"导出…");
+ INITCOMMONCONTROLSEX common={sizeof(common),ICC_LISTVIEW_CLASSES};InitCommonControlsEx(&common);
+ grid=add(WC_LISTVIEW,L"",0,0,10,10,LVS_REPORT|LVS_SINGLESEL|WS_TABSTOP,32,mono);
+ ListView_SetExtendedListViewStyle(grid,LVS_EX_GRIDLINES|LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
  preview=add(L"EDIT",L"",0,0,10,10,ES_READONLY|ES_MULTILINE|ES_AUTOHSCROLL|WS_HSCROLL|WS_VSCROLL|WS_TABSTOP,30,mono);
  status=add(L"STATIC",L"",0,0,10,10,SS_LEFTNOWORDWRAP,31,captionFont);
- prefs=button(14,L"设置");for(int j=0;j<3;j++)opts[j]=button(6+j,L"");
+ prefs=button(14,L"设置");for(int j=0;j<4;j++)opts[j]=button(6+j,L"");
  perf=button(13,L"性能测试");runBtn=button(5,L"开始测试");EnableWindow(runBtn,ok);
  EnableWindow(go,ok);switchMode(false);
  if(!wcscmp(args,L"--test")){
@@ -263,6 +317,11 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR args,int show){
   SetWindowText(num,L"7");click(go);if(resultsText.empty()||resultsText.find('.')!=wstring::npos)return 4;
   click(menuBtn);click(decimalBtn);if(!collapsed||!decimalMode||!resultsText.empty())return 5;
   SetWindowText(places,L"100");click(go);if(resultsText.size()!=1040)return 6;
+  auto original=samples;
+  click(prefs);click(opts[3]);click(opts[3]);click(decimalBtn);
+  if(columns!=3||samples!=original||ListView_GetItemCount(grid)!=4)return 19;
+  click(prefs);for(int i=0;i<5;i++)click(opts[3]);click(decimalBtn);
+  if(columns!=1||samples!=original||resultsText.size()!=1040)return 20;
   click(integerBtn);if(field(num)!=L"7"||field(places)!=L"0")return 7;
   click(menuBtn);click(decimalBtn);if(collapsed||field(places)!=L"100")return 8;
   SetWindowText(places,L"0");click(go);if(!resultsText.empty())return 9;
@@ -286,7 +345,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR args,int show){
  ShowWindow(win,show);SetFocus(go);MSG m;
  while(GetMessage(&m,nullptr,0,0)>0){
   if(m.message==WM_KEYDOWN&&m.wParam==VK_RETURN){
-   if(m.hwnd==prefs||m.hwnd==opts[0]||m.hwnd==opts[1]||m.hwnd==opts[2]||m.hwnd==perf||m.hwnd==menuBtn||m.hwnd==integerBtn||m.hwnd==decimalBtn||m.hwnd==copyBtn||m.hwnd==saveBtn)SendMessage(m.hwnd,BM_CLICK,0,0);
+   if(m.hwnd==prefs||m.hwnd==opts[0]||m.hwnd==opts[1]||m.hwnd==opts[3]||m.hwnd==opts[2]||m.hwnd==perf||m.hwnd==menuBtn||m.hwnd==integerBtn||m.hwnd==decimalBtn||m.hwnd==copyBtn||m.hwnd==saveBtn)SendMessage(m.hwnd,BM_CLICK,0,0);
    else if(bench)SendMessage(runBtn,BM_CLICK,0,0);else if(!settings&&ok&&(enterKey||m.hwnd==go))draw();continue;
   }
   if(!IsDialogMessage(win,&m)){TranslateMessage(&m);DispatchMessage(&m);}
