@@ -1,0 +1,9 @@
+*.exe
+*.obj
+*.res
+*.pdb
+*.ilk
+*.log
+measure.txt
+.vs/
+build/
